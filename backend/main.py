@@ -96,7 +96,7 @@ def finish_attempt(payload: AttemptFinishRequest):
         ATTEMPTS[payload.attemptId] = state
     state.finished = True
     state.remainingSec = max(0, state.remainingSec)
-    state.updatedAt = datetime.utcnow()
+    state.updatedAt = datetime.now(timezone.utc)
     return {"ok": True}
 
 @app.get("/")

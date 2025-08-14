@@ -17,7 +17,7 @@ type AttemptState = {
   updatedAt?: string
 }
 
-// ===== Config =====
+
 const API_BASE = (import.meta.env.VITE_API_BASE as string) || 'http://localhost:8000'
 const SAVE_INTERVAL_MS = 5000
 const CHANGE_DEBOUNCE_MS = 500
@@ -75,10 +75,12 @@ export default function App() {
   const [error, setError] = useState<string | null>(null)
 
   const [saveState, setSaveState] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle')
+  const [hydrated, setHydrated] = useState(false)
 
   const debTimer = useRef<number | null>(null)
   const saveLock = useRef(false)
   const finishCalled = useRef(false)
+  const justHydrated = useRef(false)
 
 
   const loadAll = async () => {
@@ -88,26 +90,35 @@ export default function App() {
       const [qs, state] = await Promise.all([fetchQuiz(), fetchAttempt(attemptId)])
       setQuestions(qs)
       const restoredAnswersMap = answersMapFromArray(state.answers || [])
-      setAnswers(restoredAnswersMap)
       const now = Date.now()
       let rem = typeof state.remainingSec === 'number' ? state.remainingSec : QUIZ_DURATION_SEC
-      if (!state.finished && state.updatedAt) {
+
+      const isServerEmpty =
+        !state.finished &&
+        (!state.updatedAt) &&
+        ((state as any).answers?.length ?? 0) === 0 &&
+        (typeof state.remainingSec !== 'number' || state.remainingSec === QUIZ_DURATION_SEC)
+
+      if (!isServerEmpty && state.updatedAt) {
         const raw = state.updatedAt as string
         const iso = /Z$/.test(raw) ? raw : raw + 'Z'
         const updatedMs = new Date(iso).getTime()
         const delta = Math.floor((now - updatedMs) / 1000)
         rem = Math.max(0, rem - Math.max(0, delta))
       }
-      const dlKey = deadlineKey(attemptId)
-      const lsDeadline = Number(localStorage.getItem(dlKey) || 0)
-      const serverLooksEmpty = (!state.updatedAt && rem === QUIZ_DURATION_SEC && Object.keys(restoredAnswersMap).length === 0 && !state.finished)
-      if (serverLooksEmpty && lsDeadline > now) {
-        rem = Math.max(0, Math.floor((lsDeadline - now) / 1000))
+
+      if (isServerEmpty) {
+        setAnswers({})
+        rem = QUIZ_DURATION_SEC
       } else {
-        localStorage.setItem(dlKey, String(now + rem * 1000))
+        setAnswers(restoredAnswersMap)
       }
+
+      localStorage.setItem(deadlineKey(attemptId), String(now + rem * 1000))
       setRemainingSec(rem)
       setFinished(!!state.finished)
+      setHydrated(true)
+      justHydrated.current = true
     } catch (e: any) {
       setError(e.message || 'Ошибка загрузки')
     } finally {
@@ -119,6 +130,7 @@ export default function App() {
 
 
   useEffect(() => {
+    if (!hydrated) return
     if (finished) return
     if (remainingSec <= 0) return
     const id = window.setInterval(() => {
@@ -129,7 +141,7 @@ export default function App() {
       })
     }, 1000)
     return () => clearInterval(id)
-  }, [remainingSec, finished, attemptId])
+  }, [remainingSec, finished, attemptId, hydrated])
 
 
   useEffect(() => {
@@ -161,18 +173,21 @@ export default function App() {
 
 
   useEffect(() => {
+    if (!hydrated) return
     if (finished) return
+    if (justHydrated.current) { justHydrated.current = false; return }
     if (debTimer.current) window.clearTimeout(debTimer.current)
     debTimer.current = window.setTimeout(() => { doSave() }, CHANGE_DEBOUNCE_MS) as unknown as number
     return () => { if (debTimer.current) window.clearTimeout(debTimer.current) }
-  }, [answers])
+  }, [answers, hydrated, finished])
 
   // Periodic save every 5s
   useEffect(() => {
+    if (!hydrated) return
     if (finished) return
     const id = window.setInterval(() => { doSave() }, SAVE_INTERVAL_MS)
     return () => clearInterval(id)
-  }, [answers, remainingSec, finished])
+  }, [answers, remainingSec, finished, hydrated])
 
   const onSelect = (qId: number, idx: number) => {
     if (finished || remainingSec === 0) return
